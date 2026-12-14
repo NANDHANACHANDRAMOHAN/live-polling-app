@@ -1,9 +1,11 @@
+
 package config
 
 import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -19,18 +21,29 @@ func ConnectRedis() error {
 	}
 
 	opt, err := redis.ParseURL(redisURL)
+
 	if err != nil {
-		return fmt.Errorf("invalid REDIS_URL: %v", err)
+		return fmt.Errorf("invalid REDIS_URL: %w", err)
 	}
 
-	RedisClient = redis.NewClient(opt)
+	opt.DialTimeout = 10 * time.Second
+	opt.ReadTimeout = 5 * time.Second
+	opt.WriteTimeout = 5 * time.Second
 
-	ctx := context.Background()
+	client := redis.NewClient(opt)
 
-	_, err = RedisClient.Ping(ctx).Result()
-	if err != nil {
-		return fmt.Errorf("redis connection failed: %v", err)
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer cancel()
+
+	if err := client.Ping(ctx).Err(); err != nil {
+		client.Close()
+		return fmt.Errorf("Redis connection failed: %w", err)
 	}
+
+	RedisClient = client
 
 	fmt.Println("Redis connected successfully!")
 

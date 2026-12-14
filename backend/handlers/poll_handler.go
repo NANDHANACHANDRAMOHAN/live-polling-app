@@ -182,6 +182,14 @@ func GetPoll(c *gin.Context) {
 // =========================================================
 
 func VotePoll(c *gin.Context) {
+	userID := c.GetString("user_id")
+
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": "Unauthorized user",
+		})
+		return
+	}
 
 	var vote VoteRequest
 
@@ -210,15 +218,19 @@ func VotePoll(c *gin.Context) {
 	collection := config.DB.Collection("polls")
 
 	filter := bson.M{
-		"_id":        pollID,
-		"options.id": vote.OptionID,
-	}
+	"_id":        pollID,
+	"options.id": vote.OptionID,
+	"votedUsers": bson.M{"$ne": userID},
+}
 
-	update := bson.M{
-		"$inc": bson.M{
-			"options.$.votes": 1,
-		},
-	}
+update := bson.M{
+	"$inc": bson.M{
+		"options.$.votes": 1,
+	},
+	"$addToSet": bson.M{
+		"votedUsers": userID,
+	},
+}
 
 	result, err := collection.UpdateOne(
 		ctx,
@@ -234,11 +246,11 @@ func VotePoll(c *gin.Context) {
 	}
 
 	if result.MatchedCount == 0 {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": "Poll or option not found",
-		})
-		return
-	}
+	c.JSON(http.StatusConflict, gin.H{
+		"error": "You have already voted or the poll option is invalid.",
+	})
+	return
+}
 
 	// =====================================================
 	// GET UPDATED POLL
@@ -307,10 +319,9 @@ func PollStream(c *gin.Context) {
 	// =====================================================
 
 	pubsub := config.RedisClient.Subscribe(
-		ctx,
-		"poll:"+pollID,
-		"polls",
-	)
+    ctx,
+    "poll:"+pollID,
+)
 
 	defer pubsub.Close()
 
@@ -343,10 +354,6 @@ func PollStream(c *gin.Context) {
 		"keep-alive",
 	)
 
-	c.Header(
-		"Access-Control-Allow-Origin",
-		"http://localhost:5173",
-	)
 
 	// Tell browser that live connection is ready
 	c.SSEvent(
@@ -384,4 +391,44 @@ func PollStream(c *gin.Context) {
 			c.Writer.Flush()
 		}
 	}
+}
+// LIVE NEW POLL NOTIFICATIONS
+func NewPollStream(c *gin.Context) {
+
+    ctx := c.Request.Context()
+
+    pubsub := config.RedisClient.Subscribe(ctx, "polls")
+    defer pubsub.Close()
+
+    _, err := pubsub.Receive(ctx)
+    if err != nil {
+        c.JSON(http.StatusInternalServerError, gin.H{
+            "error": "Redis subscription failed",
+        })
+        return
+    }
+
+    c.Header("Content-Type", "text/event-stream")
+    c.Header("Cache-Control", "no-cache")
+    c.Header("Connection", "keep-alive")
+
+    messages := pubsub.Channel()
+
+    c.SSEvent("connected", "true")
+    c.Writer.Flush()
+
+    for {
+        select {
+        case <-ctx.Done():
+            return
+
+        case message, ok := <-messages:
+            if !ok {
+                return
+            }
+
+            c.SSEvent("new_poll", message.Payload)
+            c.Writer.Flush()
+        }
+    }
 }

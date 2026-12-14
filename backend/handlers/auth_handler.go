@@ -4,6 +4,7 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -20,8 +21,6 @@ type AuthRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 }
-
-var jwtSecret = []byte("live-polling-secret-key")
 
 // =========================================================
 // SIGNUP
@@ -187,7 +186,16 @@ func Login(c *gin.Context) {
 		},
 	)
 
-	tokenString, err := token.SignedString(jwtSecret)
+	jwtSecret := os.Getenv("JWT_SECRET")
+
+if len(jwtSecret) < 32 {
+    c.JSON(http.StatusInternalServerError, gin.H{
+        "error": "Authentication configuration error",
+    })
+    return
+}
+
+tokenString, err := token.SignedString([]byte(jwtSecret))
 
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{

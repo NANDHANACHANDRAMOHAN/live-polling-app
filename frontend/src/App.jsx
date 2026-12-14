@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 import "./App.css";
 
-const API = "https://live-polling-backend-evrq.onrender.com";
+const API = import.meta.env.VITE_API_URL || "http://localhost:8080";
 
 function App() {
   // =========================================================
@@ -62,6 +62,13 @@ function App() {
 
   const [voted, setVoted] = useState(false);
   const [message, setMessage] = useState("");
+  const [connected, setConnected] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [messageError, setMessageError] = useState(false);
+  const [authError, setAuthError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const notify = (text, error = false) => { setMessage(text); setMessageError(error); };
+  const authNotify = (text, error = false) => { setAuthMessage(text); setAuthError(error); };
 
   // =========================================================
   // JWT TOKEN
@@ -80,7 +87,7 @@ function App() {
     setAuthMessage("");
 
     if (!email || !password) {
-      setAuthMessage("Please enter email and password.");
+      authNotify("Please enter email and password.", true);
       return;
     }
 
@@ -133,11 +140,10 @@ function App() {
       setEmail("");
       setPassword("");
 
-      // Load latest poll after login
-      loadLatestPoll();
+
     } catch (error) {
       console.log("Login error:", error);
-      setAuthMessage(error.message);
+      authNotify(error.message, true);
     }
   };
 
@@ -150,7 +156,7 @@ function App() {
     setAuthMessage("");
 
     if (!name || !email || !password) {
-      setAuthMessage("Please fill all fields.");
+      authNotify("Please fill all fields.", true);
       return;
     }
 
@@ -173,7 +179,7 @@ function App() {
         throw new Error(data.error || "Signup failed");
       }
 
-      setAuthMessage(
+      authNotify(
         "Account created successfully! Please login."
       );
 
@@ -185,7 +191,7 @@ function App() {
       localStorage.setItem("authMode", "login");
     } catch (error) {
       console.log("Signup error:", error);
-      setAuthMessage(error.message);
+      authNotify(error.message, true);
     }
   };
 
@@ -225,8 +231,8 @@ function App() {
 
     setIsLoggedIn(false);
     setMessage("");
-    setAuthMessage(
-      "Session expired. Please login again."
+    authNotify(
+      "Session expired. Please login again.", true
     );
   };
 
@@ -236,7 +242,15 @@ function App() {
 
   const loadLatestPoll = async () => {
     try {
-      const response = await fetch(`${API}/api/polls`);
+      const sharedPollId = window.location.pathname.match(
+  /^\/poll\/([^/]+)\/?$/
+)?.[1];
+
+const response = await fetch(
+  sharedPollId
+    ? `${API}/api/polls/${encodeURIComponent(sharedPollId)}`
+    : `${API}/api/polls`
+);
 
       if (!response.ok) {
         return;
@@ -253,6 +267,19 @@ function App() {
       console.log("Poll loading error:", error);
     }
   };
+
+  const loadLatestPollForId = async (id) => {
+    try {
+      const response = await fetch(`${API}/api/polls/${encodeURIComponent(id)}`);
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data.poll?.id === id) setOptions(previous => previous.map(option => {
+        const fresh = data.poll.options.find(item => item.id === option.id);
+        return fresh && fresh.votes >= option.votes ? fresh : option;
+      }));
+    } catch (error) { console.error(error); }
+  };
+  useEffect(() => { setVoted(false); }, [pollId, isLoggedIn]);
 
   // =========================================================
   // LOAD POLL AFTER LOGIN
@@ -287,7 +314,8 @@ function App() {
     eventSource.addEventListener(
       "connected",
       () => {
-        console.log("SSE connection established");
+        setConnected(true);
+        loadLatestPollForId(pollId);
       }
     );
 
@@ -323,6 +351,7 @@ function App() {
     );
 
     eventSource.onerror = (error) => {
+      setConnected(false);
       console.log(
         "SSE connection error:",
         error
@@ -330,10 +359,52 @@ function App() {
     };
 
     return () => {
-      console.log("Closing SSE connection");
+      setConnected(false);
       eventSource.close();
     };
   }, [isLoggedIn, pollId]);
+
+  // =========================================================
+// REDIS + SSE NEW POLL NOTIFICATIONS
+// =========================================================
+
+useEffect(() => {
+  if (!isLoggedIn || window.location.pathname.startsWith("/poll/")) {
+    return;
+  }
+
+  const eventSource = new EventSource(
+    `${API}/api/polls/stream`
+  );
+
+  eventSource.addEventListener("connected", () => {
+    console.log("New poll stream connected");
+  });
+
+  eventSource.addEventListener("new_poll", (event) => {
+    try {
+      const newPoll = JSON.parse(event.data);
+
+      setQuestion(newPoll.question);
+      setOptions(newPoll.options);
+      setPollId(newPoll.id);
+      setVoted(false);
+      notify("New live poll available! 🎉");
+
+      console.log("New poll received:", newPoll);
+    } catch (error) {
+      console.error("New poll error:", error);
+    }
+  });
+
+  eventSource.onerror = (error) => {
+    console.error("New poll stream error:", error);
+  };
+
+  return () => {
+    eventSource.close();
+  };
+}, [isLoggedIn]);
 
   // =========================================================
   // SYNC LOGIN BETWEEN TABS
@@ -412,7 +483,7 @@ function App() {
       !newOption1 ||
       !newOption2
     ) {
-      setMessage("Please fill all fields.");
+      notify("Please fill all fields.", true);
       return;
     }
 
@@ -466,6 +537,7 @@ function App() {
         );
       }
 
+      if (window.location.pathname.startsWith("/poll/")) window.location.assign(`/poll/${data.poll.id}`);
       // Update current tab immediately
       setQuestion(data.poll.question);
       setOptions(data.poll.options);
@@ -477,7 +549,7 @@ function App() {
       setNewOption2("");
       setVoted(false);
 
-      setMessage(
+      notify(
         "New poll created successfully! 🎉"
       );
     } catch (error) {
@@ -485,7 +557,7 @@ function App() {
         "Create poll error:",
         error
       );
-      setMessage(error.message);
+      notify(error.message, true);
     }
   };
 
@@ -494,7 +566,7 @@ function App() {
   // =========================================================
 
   const vote = async (optionId) => {
-    if (voted) {
+    if (voted || busy) {
       return;
     }
 
@@ -512,6 +584,7 @@ function App() {
       return;
     }
 
+    setBusy(true);
     try {
       const response = await fetch(
         `${API}/api/polls/${pollId}/vote`,
@@ -541,8 +614,9 @@ function App() {
       }
 
       setVoted(true);
+      loadLatestPollForId(pollId);
 
-      setMessage(
+      notify(
         "Your vote has been recorded! 🎉"
       );
     } catch (error) {
@@ -550,8 +624,8 @@ function App() {
         "Vote error:",
         error
       );
-      setMessage(error.message);
-    }
+      notify(error.message, true);
+    } finally { setBusy(false); }
   };
 
   // =========================================================
@@ -566,12 +640,12 @@ function App() {
         pollLink
       );
 
-      setMessage(
+      notify(
         "Poll link copied successfully! 🔗"
       );
     } catch (error) {
-      setMessage(
-        "Copy the link from your browser."
+      notify(
+        "Could not copy the link. Select the share URL below.", true
       );
     }
   };
@@ -580,305 +654,12 @@ function App() {
   // LOGIN / SIGNUP PAGE
   // =========================================================
 
-  if (!isLoggedIn) {
-    return (
-      <div className="app">
-        <header>
-          <h1>📊 Live Polling App</h1>
-
-          <p>
-            Create polls. Vote. See live results.
-          </p>
-        </header>
-
-        <main>
-          <section className="poll-card create-card">
-
-            <h2>
-              {authMode === "login"
-                ? "Sign In"
-                : "Create Account"}
-            </h2>
-
-            {authMode === "signup" && (
-              <input
-                type="text"
-                placeholder="Enter your name"
-                value={name}
-                onChange={(e) =>
-                  setName(e.target.value)
-                }
-              />
-            )}
-
-            <input
-              type="email"
-              placeholder="Enter your email"
-              value={email}
-              onChange={(e) =>
-                setEmail(e.target.value)
-              }
-            />
-
-            <input
-              type="password"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) =>
-                setPassword(e.target.value)
-              }
-            />
-
-            {authMode === "login" ? (
-              <button
-                className="create-button"
-                onClick={handleLogin}
-              >
-                Sign In
-              </button>
-            ) : (
-              <button
-                className="create-button"
-                onClick={handleSignup}
-              >
-                Sign Up
-              </button>
-            )}
-
-            {authMessage && (
-              <div className="message">
-                {authMessage}
-              </div>
-            )}
-
-            <p style={{ marginTop: "20px" }}>
-              {authMode === "login"
-                ? "Don't have an account?"
-                : "Already have an account?"}
-            </p>
-
-            <button
-              className="share-button"
-              onClick={() => {
-                setAuthMessage("");
-
-                if (
-                  authMode === "login"
-                ) {
-                  setAuthMode("signup");
-
-                  localStorage.setItem(
-                    "authMode",
-                    "signup"
-                  );
-                } else {
-                  setAuthMode("login");
-
-                  localStorage.setItem(
-                    "authMode",
-                    "login"
-                  );
-                }
-              }}
-            >
-              {authMode === "login"
-                ? "Create an account"
-                : "Back to Sign In"}
-            </button>
-
-          </section>
-        </main>
-      </div>
-    );
-  }
-
-  // =========================================================
-  // POLL PAGE
-  // =========================================================
-
-  return (
-    <div className="app">
-
-      <header>
-
-        <h1>
-          📊 Live Polling App
-        </h1>
-
-        <p>
-          Create polls. Vote. See live results.
-        </p>
-
-        <button
-          className="share-button"
-          onClick={logout}
-        >
-          Logout
-        </button>
-
-      </header>
-
-      <main>
-
-        {/* CREATE POLL */}
-
-        <section className="poll-card create-card">
-
-          <h2>
-            Create a Poll
-          </h2>
-
-          <form onSubmit={createPoll}>
-
-            <input
-              type="text"
-              placeholder="Enter your question"
-              value={newQuestion}
-              onChange={(e) =>
-                setNewQuestion(e.target.value)
-              }
-            />
-
-            <input
-              type="text"
-              placeholder="Option 1"
-              value={newOption1}
-              onChange={(e) =>
-                setNewOption1(e.target.value)
-              }
-            />
-
-            <input
-              type="text"
-              placeholder="Option 2"
-              value={newOption2}
-              onChange={(e) =>
-                setNewOption2(e.target.value)
-              }
-            />
-
-            <button
-              className="create-button"
-              type="submit"
-            >
-              + Create Poll
-            </button>
-
-          </form>
-
-        </section>
-
-        {/* LIVE POLL */}
-
-        <section className="poll-card">
-
-          <span className="live">
-            ● LIVE POLL
-          </span>
-
-          <h2>
-            {question}
-          </h2>
-
-          {/* OPTIONS */}
-
-          <div className="options">
-
-            {options.map((option) => (
-              <button
-                key={option.id}
-                className="option"
-                onClick={() =>
-                  vote(option.id)
-                }
-                disabled={voted}
-              >
-
-                <span>
-                  {option.text}
-                </span>
-
-                <strong>
-                  {percentage(option.votes)}%
-                </strong>
-
-              </button>
-            ))}
-
-          </div>
-
-          {/* MESSAGE */}
-
-          {message && (
-            <div className="message">
-              {message}
-            </div>
-          )}
-
-          {/* RESULTS */}
-
-          <div className="results">
-
-            <h3>
-              Live Results
-            </h3>
-
-            {options.map((option) => (
-              <div
-                className="result"
-                key={option.id}
-              >
-
-                <div className="result-info">
-
-                  <span>
-                    {option.text}
-                  </span>
-
-                  <span>
-                    {option.votes} vote(s)
-                  </span>
-
-                </div>
-
-                <div className="bar">
-
-                  <div
-                    className="bar-fill"
-                    style={{
-                      width: `${percentage(
-                        option.votes
-                      )}%`,
-                    }}
-                  ></div>
-
-                </div>
-
-              </div>
-            ))}
-
-            <p>
-              Total votes: {totalVotes}
-            </p>
-
-          </div>
-
-          {/* SHARE */}
-
-          <button
-            className="share-button"
-            onClick={sharePoll}
-          >
-            🔗 Share Poll
-          </button>
-
-        </section>
-
-      </main>
-
-    </div>
-  );
+  const shared = window.location.pathname.startsWith("/poll/");
+  const brand = <div className="brand"><span className="mark"><i/><i/><i/></span><span>PulsePoll<small>REAL-TIME WORKSPACE</small></span></div>;
+  const switchMode = () => { const mode = authMode === "login" ? "signup" : "login"; setAuthMode(mode); localStorage.setItem("authMode", mode); setAuthMessage(""); };
+  if (!isLoggedIn) return <div className="auth-layout">
+    <aside className="auth-hero">{brand}<div><span className="eyebrow">LIVE ENGAGEMENT / 01</span><h1>Every voice.<br/>Every vote.<br/><em>In real time.</em></h1><p>Turn questions into conversations and opinions into instant insights.</p><div className="hero-chart" aria-hidden="true">{[28,48,36,70,55,90,76,100].map((n,i)=><i key={i} style={{height:`${n}%`}}/>)}</div></div><small>REACT / GO / MONGODB / REDIS</small></aside>
+    <main className="auth-main"><form className="auth-form" onSubmit={authMode === "login" ? handleLogin : handleSignup}><span className="eyebrow">YOUR WORKSPACE</span><h2>{authMode === "login" ? "Welcome back" : "Create your account"}</h2><p>Join the conversation with PulsePoll.</p>{authMode === "signup" && <label>Full name<input required value={name} onChange={e=>setName(e.target.value)} autoComplete="name"/></label>}<label>Email address<input required type="email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="email" placeholder="you@example.com"/></label><label>Password<div className="password"><input required type={showPassword ? "text" : "password"} value={password} onChange={e=>setPassword(e.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"}/><button type="button" onClick={()=>setShowPassword(!showPassword)}>{showPassword ? "Hide" : "Show"}</button></div></label><button className="primary">{authMode === "login" ? "Sign in" : "Create account"} →</button>{authMessage && <div role="status" className={`notice ${authError ? "error" : ""}`}>{authMessage}</div>}<button type="button" className="text-button" onClick={switchMode}>{authMode === "login" ? "New here? Create an account" : "Already registered? Sign in"}</button></form></main></div>;
+  return <div className="workspace"><aside className="sidebar">{brand}<span className="eyebrow">WORKSPACE</span><a href="/" className="nav-active">◫ &nbsp; Overview</a><a href="#create">＋ &nbsp; Create poll</a><a href="#results">▥ &nbsp; Live results</a><div className="side-bottom"><small>SECURE WORKSPACE</small><button onClick={logout}>↪ &nbsp; Sign out</button></div></aside><main className="dashboard"><div className="topline"><span>Workspace / {shared ? "Shared poll" : "Overview"}</span><button className="secondary" onClick={logout}>Sign out</button></div><div className="heading"><div><span className="eyebrow">POLLING WORKSPACE</span><h1>Make every vote count.</h1><p>Create, share and track opinions in real time.</p></div><span className={`connection ${connected ? "online" : ""}`}><i/>{connected ? "Live connected" : pollId ? "Connecting…" : "No active poll"}</span></div><div className="stats">{[["Total votes",pollId ? totalVotes : 0,"Across this poll"],["Poll options",pollId ? options.length : 0,"Available choices"],["Leading vote",`${pollId && options.length ? Math.max(...options.map(o=>percentage(o.votes))) : 0}%`,"Highest vote share"]].map(([label,value,detail])=><article key={label}><span>{label}</span><strong>{value}</strong><small>{detail}</small></article>)}</div><div className="dashboard-grid"><section className="panel" id="create"><span className="eyebrow">01 / CREATE</span><h2>New poll</h2><p>Ask a question and give your audience two choices.</p><form onSubmit={createPoll}><label>Poll question<input required value={newQuestion} onChange={e=>setNewQuestion(e.target.value)} placeholder="What would you like to ask?"/></label><label>Option A<input required value={newOption1} onChange={e=>setNewOption1(e.target.value)} placeholder="First choice"/></label><label>Option B<input required value={newOption2} onChange={e=>setNewOption2(e.target.value)} placeholder="Second choice"/></label><button className="primary">＋ Publish poll</button></form></section><section className="panel" id="results"><span className="eyebrow">02 / LIVE RESULTS</span><h2>{pollId ? question : "No poll yet"}</h2>{pollId ? <><p>{voted ? "Your vote has been submitted." : "Choose an option to cast your vote."}</p><div className="choices">{options.map((o,i)=><button className="choice" key={o.id} disabled={voted || busy} onClick={()=>vote(o.id)}><span className="letter">{String.fromCharCode(65+i)}</span><span>{o.text}</span><strong>{percentage(o.votes)}%</strong></button>)}</div><div className="results"><h3>Vote distribution</h3>{options.map(o=><div className="result" key={o.id}><div><span>{o.text}</span><span>{o.votes} votes · {percentage(o.votes)}%</span></div><div className="track"><i style={{width:`${percentage(o.votes)}%`}}/></div></div>)}</div><button className="secondary share" onClick={sharePoll}>↗ Copy share link</button><input className="share-url" aria-label="Poll share URL" readOnly value={`${window.location.origin}/poll/${pollId}`} onFocus={e=>e.target.select()}/></> : <p>Create a poll to get started.</p>}{message && <div role="status" className={`notice ${messageError ? "error" : ""}`}>{message}</div>}</section></div><footer>PulsePoll / Real-time polling platform</footer></main></div>;
 }
-
 export default App;
-

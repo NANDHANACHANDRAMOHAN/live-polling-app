@@ -87,6 +87,7 @@ func main() {
 	r.GET("/api/polls", handlers.GetLatestPoll)
 	r.GET("/api/polls/:id", handlers.GetPoll)
 	r.GET("/api/polls/:id/stream", handlers.PollStream)
+	r.GET("/api/polls/stream", handlers.NewPollStream)
 
 	// =========================
 	// PROTECTED POLL ROUTES
